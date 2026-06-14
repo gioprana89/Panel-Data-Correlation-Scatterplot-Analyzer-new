@@ -32,7 +32,7 @@ APP_NAME = "STATCAL ONLINE"
 APP_TITLE = "Panel Data Correlation & Scatterplot Analyzer"
 BRAND_COLOR = "1F4E79"
 LOGO_PATH = Path("logo_statcal.png")
-SAMPLE_DATA_PATH = Path("data_sektor_energi_new.xlsx")
+SAMPLE_DATA_PATH = Path("data_sektor_energi.xlsx")
 WEBSITE_URL = "https://statcal.com/"
 TRAINING_DATA_URL = "https://drive.google.com/drive/folders/1lg3RDAAfX7ua-zwCTktSqkd4Oa36yZ0R?usp=sharing"
 
@@ -84,7 +84,16 @@ def clean_dataframe(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def to_numeric_series(series: pd.Series) -> pd.Series:
-    """Convert a series to numeric while accepting comma separators and unicode minus signs."""
+    """
+    Convert a series to numeric while accepting comma separators, unicode minus signs,
+    accounting parentheses, percentages, and suffixes such as K, M, B, and T.
+
+    Examples:
+    1.09k -> 1090
+    2.5M  -> 2500000
+    3.2B  -> 3200000000
+    (1.5M) -> -1500000
+    """
     if pd.api.types.is_numeric_dtype(series):
         return pd.to_numeric(series, errors="coerce")
 
@@ -95,8 +104,78 @@ def to_numeric_series(series: pd.Series) -> pd.Series:
         .str.replace("—", "", regex=False)
         .str.strip()
     )
-    text = text.replace({"": pd.NA, "nan": pd.NA, "None": pd.NA, "-": pd.NA})
-    return pd.to_numeric(text, errors="coerce")
+
+    missing_values = {
+        "": pd.NA,
+        "nan": pd.NA,
+        "None": pd.NA,
+        "none": pd.NA,
+        "NaN": pd.NA,
+        "N/A": pd.NA,
+        "n/a": pd.NA,
+        "NA": pd.NA,
+        "-": pd.NA,
+        "--": pd.NA,
+    }
+    text = text.replace(missing_values)
+
+    def convert_value(value):
+        if pd.isna(value):
+            return np.nan
+
+        value = str(value).strip()
+        if value in missing_values:
+            return np.nan
+
+        negative = False
+        if value.startswith("(") and value.endswith(")"):
+            negative = True
+            value = value[1:-1].strip()
+
+        if value.startswith("+"):
+            value = value[1:].strip()
+
+        multiplier = 1.0
+        lower_value = value.lower()
+
+        if lower_value.endswith("k"):
+            multiplier = 1_000.0
+            value = value[:-1]
+        elif lower_value.endswith("m"):
+            multiplier = 1_000_000.0
+            value = value[:-1]
+        elif lower_value.endswith("b"):
+            multiplier = 1_000_000_000.0
+            value = value[:-1]
+        elif lower_value.endswith("t"):
+            multiplier = 1_000_000_000_000.0
+            value = value[:-1]
+
+        value = value.replace("%", "").strip()
+
+        try:
+            number = float(value) * multiplier
+            return -number if negative else number
+        except Exception:
+            return np.nan
+
+    return text.map(convert_value)
+
+
+def make_arrow_safe_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Make a dataframe safe for Streamlit display.
+    This prevents PyArrow conversion errors when object columns contain mixed types,
+    for example numeric values mixed with strings such as '1.09k'.
+    """
+    safe_df = df.copy()
+
+    for col in safe_df.columns:
+        if pd.api.types.is_object_dtype(safe_df[col]) or pd.api.types.is_string_dtype(safe_df[col]):
+            safe_df[col] = safe_df[col].astype(str)
+            safe_df[col] = safe_df[col].replace({"nan": "", "None": "", "<NA>": "", "NaT": ""})
+
+    return safe_df
 
 
 def detect_numeric_columns(df: pd.DataFrame, min_valid_ratio: float = 0.45) -> List[str]:
@@ -827,7 +906,7 @@ uploaded_file = st.sidebar.file_uploader(
 
 use_sample_data = False
 if uploaded_file is None and SAMPLE_DATA_PATH.exists():
-    use_sample_data = st.sidebar.checkbox("Use sample data: data_sektor_energi_new.xlsx", value=True)
+    use_sample_data = st.sidebar.checkbox("Use sample data: data_sektor_energi.xlsx", value=True)
 
 try:
     if uploaded_file is not None:
@@ -1093,7 +1172,7 @@ transparent_background = st.sidebar.checkbox("Transparent PNG background", value
 
 st.subheader("Dataset Preview")
 st.write(f"**Source:** {source_name} | **Worksheet:** {sheet_name}")
-st.dataframe(df.head(50))
+st.dataframe(make_arrow_safe_dataframe(df.head(50)))
 
 metric_1, metric_2, metric_3, metric_4 = st.columns(4)
 with metric_1:
@@ -1106,7 +1185,7 @@ with metric_4:
     st.metric("Correlation method", correlation_method)
 
 with st.expander("Filtered data preview", expanded=False):
-    st.dataframe(filtered_df.head(100))
+    st.dataframe(make_arrow_safe_dataframe(filtered_df.head(100)))
 
 with st.expander("Detected numeric variables", expanded=False):
     st.write(numeric_candidates)
@@ -1117,7 +1196,7 @@ with st.expander("Detected numeric variables", expanded=False):
 # =====================================================
 
 st.subheader("Correlation Matrix")
-st.dataframe(corr_matrix.round(decimal_digits))
+st.dataframe(make_arrow_safe_dataframe(corr_matrix.round(decimal_digits)))
 
 st.subheader("P-value Matrix")
 st.caption(
@@ -1125,17 +1204,17 @@ st.caption(
     f"A correlation is considered significant when p-value < alpha ({alpha_level}). "
     "The diagonal p-values are not applicable because a variable is perfectly correlated with itself."
 )
-st.dataframe(pvalue_matrix.round(p_value_digits))
+st.dataframe(make_arrow_safe_dataframe(pvalue_matrix.round(p_value_digits)))
 
 st.subheader("Correlation Matrix with P-values")
 st.caption("Significance symbols: *** p<0.001, ** p<0.01, * p<0.05, † p<0.10.")
-st.dataframe(corr_pvalue_display)
+st.dataframe(make_arrow_safe_dataframe(corr_pvalue_display))
 
 with st.expander("Significance decision and paired observations", expanded=False):
     st.write(f"**Significance decision at alpha = {alpha_level}**")
-    st.dataframe(significance_decision)
+    st.dataframe(make_arrow_safe_dataframe(significance_decision))
     st.write("**Number of paired observations used for each correlation**")
-    st.dataframe(nobs_matrix)
+    st.dataframe(make_arrow_safe_dataframe(nobs_matrix))
 
 heatmap_fig = create_correlation_heatmap(
     corr_matrix=corr_matrix,
